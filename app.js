@@ -3,7 +3,7 @@
    Fichier assemblé à partir de parts/*.js (voir build.sh)
    ===================================================================== */
 'use strict';
-const VERSION_APPLI = '1.1.0';
+const VERSION_APPLI = '1.1.1';
 const C = window.CONFIG || {};
 
 /* ---------------------------------------------------------------- Petits outils */
@@ -232,6 +232,12 @@ function niveauEleve(id) {
   if (el && el.profil && profil(el.profil)) return niveauDe(profil(el.profil));
   return niveauClasse();
 }
+/* Tables de multiplication déjà vues à l'école : 0 = pas encore (réglage de chaque joueuse) */
+function tablesEleve(id) {
+  const el = eleve(id), p = el && el.profil ? profil(el.profil) : null;
+  if (p && p.tables !== undefined && p.tables !== null) return +p.tables;
+  return indiceNiveau(niveauEleve(id)) >= 3 ? 10 : undefined;
+}
 function niveauClasse() { return (E.classe && NIVEAUX.indexOf(E.classe.nom) >= 0) ? E.classe.nom : 'CE2'; }
 
 function appliquerOps(c, ops) {
@@ -431,7 +437,9 @@ function tourLive() {
     clearTimeout(minuteurLive);
     const presse = liveRelance || E.envoi.ev.length || E.envoi.traits.length || E.envoi.ardoise.length;
     liveRelance = false;
-    minuteurLive = setTimeout(tourLive, presse ? 150 : E.live.horsLigne ? 5000 : liveRapide() ? 1300 : 2600);
+    /* tableau ou ardoise en direct : on regarde très souvent pour que les traits arrivent presque tout de suite */
+    const direct = E.live.etat && (E.live.etat.tableauDirect || E.live.etat.exo) && !E.live.etat.exo?.fini;
+    minuteurLive = setTimeout(tourLive, presse ? 120 : E.live.horsLigne ? 5000 : direct ? 600 : liveRapide() ? 1300 : 2600);
   });
 }
 
@@ -667,7 +675,7 @@ function Planche(conteneur, o) {
     if (P.outil.clavier) { if (o.quandClavier) o.quandClavier(point(e)); return; }
     if (encours) return;
     dessus.setPointerCapture(e.pointerId);
-    encours = { id: e.pointerId, pts: [point(e)], regle: P.outil.regle };
+    encours = { id: e.pointerId, pts: [point(e)], regle: P.outil.regle, envoye: 0, dernier: Date.now() };
     apercu();
   });
   dessus.addEventListener('pointermove', e => {
@@ -678,15 +686,25 @@ function Planche(conteneur, o) {
       if (Math.hypot(p[0] - d[0], p[1] - d[1]) >= 3) encours.pts.push(p);
     });
     apercu();
+    /* en direct : le trait part en petits morceaux pendant qu'on dessine (pas pour la règle, qui ne fait qu'un trait droit) */
+    if (o.quandMorceau && !encours.regle && Date.now() - encours.dernier > 220 && encours.pts.length - encours.envoye >= 2) {
+      const morceau = encours.pts.slice(Math.max(0, encours.envoye - 1));
+      encours.envoye = encours.pts.length; encours.dernier = Date.now();
+      o.quandMorceau({ c: P.outil.eponge ? 9 : P.outil.c, w: P.outil.w, d: coder(morceau) });
+    }
   });
   const finir = e => {
     if (!encours || e.pointerId !== encours.id) return;
     const pts = encours.regle ? [encours.pts[0], encours.pts[encours.pts.length - 1]] : encours.pts;
     const t = { c: P.outil.eponge ? 9 : P.outil.c, w: P.outil.w, d: coder(pts) };
+    const fin = encours;
     encours = null;
     apercu();
     P.ajouter([t]);
-    if (o.quandTrait) o.quandTrait(t);
+    if (o.quandMorceau && !fin.regle) {
+      const reste = fin.pts.slice(Math.max(0, fin.envoye - 1));
+      if (reste.length && (fin.envoye === 0 || reste.length > 1)) o.quandMorceau({ c: t.c, w: t.w, d: coder(reste) });
+    } else if (o.quandTrait) o.quandTrait(t);
   };
   dessus.addEventListener('pointerup', finir);
   dessus.addEventListener('pointercancel', finir);
@@ -707,10 +725,11 @@ const traitPropre = t => t.k === 't' ? { k: 't', x: t.x, y: t.y, t: t.t, s: t.s,
 const entre = (a, b) => a + hasard(b - a + 1);
 
 /* Calcul mental : une question au hasard pour le niveau (CP = 0 … 3e = 8) */
-function questionCalcul(niv) {
+function questionCalcul(niv, tablesMax) {
   const i = indiceNiveau(niv);
+  const tm = tablesMax === undefined ? (i >= 3 ? 10 : 0) : tablesMax;   /* 0 = pas encore de multiplication */
   const q = (texte, r) => ({ q: texte, r: String(r).replace('.', ',') });
-  const tables = (min, max) => { const a = entre(min, max), b = entre(2, 10); return q(a + ' × ' + b + ' = ?', a * b); };
+  const tables = (min, max) => { const a = entre(min, Math.min(max, Math.max(tm, min))), b = entre(2, 10); return q(a + ' × ' + b + ' = ?', a * b); };
   const t = hasard(4);
   switch (i) {
     case 0: { if (t < 2) { const a = entre(1, 9), b = entre(1, 10 - a); return q(a + ' + ' + b + ' = ?', a + b); } const a = entre(3, 10), b = entre(1, a - 1); return q(a + ' − ' + b + ' = ?', a - b); }
@@ -718,12 +737,18 @@ function questionCalcul(niv) {
       if (t === 0) { const a = entre(11, 60), b = entre(2, 9); return q(a + ' + ' + b + ' = ?', a + b); }
       if (t === 1) { const a = entre(20, 90), b = entre(2, 9); return q(a + ' − ' + b + ' = ?', a - b); }
       if (t === 2) { const a = entre(2, 25); return q('Le double de ' + a + ' = ?', a * 2); }
-      return tables(2, 5);
+      if (tm >= 2) return tables(2, 5);
+      { const a = entre(1, 9) * 10; return q(a + ' + 10 = ?', a + 10); }
     }
     case 2: {
-      if (t <= 1) return tables(2, 9);
-      if (t === 2) { const a = entre(12, 89), b = entre(11, 99 - a > 11 ? 99 - a : 11); return q(a + ' + ' + b + ' = ?', a + b); }
-      const a = entre(2, 99); return q(a + ' × 10 = ?', a * 10);
+      /* CE2 : les tables seulement quand elles ont été vues en classe (réglage de la joueuse) */
+      if (t <= 1 && tm >= 2) return tables(2, tm);
+      const u = hasard(5);
+      if (u === 0) { const a = entre(12, 69), b = entre(11, 30); return q(a + ' + ' + b + ' = ?', a + b); }
+      if (u === 1) { const a = entre(40, 99), b = entre(11, a - 10); return q(a + ' − ' + b + ' = ?', a - b); }
+      if (u === 2) { const a = entre(1, 9) * 10; return q('Combien faut-il ajouter à ' + a + ' pour faire 100 ?', 100 - a); }
+      if (u === 3) { const a = entre(2, 9) * 2 + (hasard(2) ? 20 : 0); return q('La moitié de ' + a + ' = ?', a / 2); }
+      { const a = entre(11, 49); return q('Le double de ' + a + ' = ?', a * 2); }
     }
     case 3: {
       if (t === 0) return tables(2, 9);
@@ -763,10 +788,10 @@ function questionCalcul(niv) {
     }
   }
 }
-function questionsCalcul(niv, n) {
+function questionsCalcul(niv, n, tablesMax) {
   const l = [], vues = {};
   for (let essai = 0; l.length < n && essai < n * 20; essai++) {
-    const x = questionCalcul(niv);
+    const x = questionCalcul(niv, tablesMax);
     if (!vues[x.q]) { vues[x.q] = 1; l.push(x); }
   }
   return l;
@@ -810,7 +835,7 @@ const QCM = [
     ['Combien de doigts a une main ?', '5', '4', '10'], ['Quel est le pluriel de « un cheval » ?', 'des chevaux', 'des chevals', 'des chevalles'],
     ['Quelle forme a 3 côtés ?', 'le triangle', 'le carré', 'le rond'], ['Où vit le poisson ?', 'dans l’eau', 'dans un arbre', 'sous la terre'],
     ['Combien y a-t-il de mois dans une année ?', '12', '10', '7'], ['Quel mot commence par la lettre B ?', 'ballon', 'pomme', 'domino'],
-    ['Combien font 3 × 2 ?', '6', '5', '32'], ['Quel est le féminin de « le roi » ?', 'la reine', 'la roie', 'la princesse']
+    ['Combien font 10 + 7 ?', '17', '107', '71'], ['Quel est le féminin de « le roi » ?', 'la reine', 'la roie', 'la princesse']
   ],
   [ /* CM1 – 6e */
     ['Quelle est la capitale de la France ?', 'Paris', 'Lyon', 'Marseille'], ['Combien font 7 × 8 ?', '56', '54', '48'],
@@ -850,30 +875,42 @@ const TYPES_EXO = {
 
 /* Messages surprises : des parents imaginaires et la directrice écrivent à la maîtresse */
 const SURPRISES_PARENTS = [
-  '{p} ne pourra pas venir lundi matin : rendez-vous chez le dentiste.',
   'Bonjour Maîtresse, {p} a oublié son cahier de poésie à l’école. Pouvons-nous le récupérer demain ?',
   'Bonjour, pourrions-nous vous rencontrer cette semaine pour parler des progrès de {p} ?',
   'Merci pour la sortie ! {p} n’a parlé que de ça toute la soirée.',
   '{p} a perdu son bonnet bleu dans la cour. L’auriez-vous vu ?',
   'Bonjour Maîtresse, {p} n’a pas bien compris les devoirs de maths. Pouvez-vous réexpliquer demain ?',
-  'Bonjour, {p} arrivera un peu en retard demain matin.',
   'Pouvez-vous rappeler à {p} de rapporter le livre de la bibliothèque ?',
   'Bonjour Maîtresse, c’est l’anniversaire de {p} vendredi : pouvons-nous apporter un gâteau pour la classe ?',
   '{p} adore vos dictées : à la maison, on s’entraîne tous les soirs !',
   'Bonjour, {p} a un peu mal au ventre ce matin. Merci d’y faire attention.',
   'Merci pour le joli diplôme, il est accroché dans la chambre de {p} !'
 ];
+/* Ces messages arrivent en début de séance et décident de l'absence (a) ou du retard (r) de la peluche aujourd'hui */
+const SURPRISES_ABSENCE = [
+  { t: 'Bonjour Maîtresse, {p} est malade et restera à la maison aujourd’hui.', e: 'a' },
+  { t: '{p} ne viendra pas à l’école aujourd’hui : rendez-vous chez le dentiste.', e: 'a' },
+  { t: 'Bonjour, {p} part chez ses grands-parents : pas d’école aujourd’hui. Merci !', e: 'a' },
+  { t: 'Bonjour, {p} arrivera en retard ce matin : la voiture ne veut pas démarrer !', e: 'r' },
+  { t: '{p} a raté le bus ce matin, arrivée en retard. Désolés !', e: 'r' }
+];
+/* {jour} = une date dans les jours qui viennent ; rdv = ce qui s'ajoute tout seul dans l'emploi du temps */
 const SURPRISES_DIRECTRICE = [
-  'Rappel : la photo de classe aura lieu le 15. Les élèves doivent être bien coiffés !',
-  'Exercice d’évacuation incendie jeudi à 10 h. Merci de préparer les élèves.',
-  'Le menu de la cantine change vendredi : poisson pané et frites !',
-  'Pouvez-vous m’envoyer la liste d’appel de ce matin, s’il vous plaît ?',
-  'Bravo pour le spectacle de votre classe, toute l’école a adoré !',
-  'Réunion des maîtresses mardi à 17 h dans la salle des maîtres.',
-  'La sortie au musée est confirmée. Pensez à faire signer les mots aux parents !',
-  'Le conseil de classe aura lieu vendredi à 16 h. Préparez les bulletins.',
-  'Un inspecteur passera peut-être dans votre classe la semaine prochaine.',
-  'Attention, la cour sera fermée demain : récréation dans le préau.'
+  { t: 'Rappel : la photo de classe aura lieu {jour} à 10 h. Les élèves doivent être bien coiffés !', rdv: { type: 'evenement', titre: 'Photo de classe', h: '10h00' } },
+  { t: 'Exercice d’évacuation incendie {jour} à 10 h 30. Merci de préparer les élèves.', rdv: { type: 'evenement', titre: 'Exercice incendie', h: '10h30' } },
+  { t: 'Le menu de la cantine change vendredi : poisson pané et frites !' },
+  { t: 'Pouvez-vous m’envoyer la liste d’appel de ce matin, s’il vous plaît ?' },
+  { t: 'Bravo pour le spectacle de votre classe, toute l’école a adoré !' },
+  { t: 'Réunion des maîtresses {jour} à 17 h dans la salle des maîtres.', rdv: { type: 'evenement', titre: 'Réunion des maîtresses', h: '17h00' } },
+  { t: 'La sortie au musée est confirmée pour {jour}. Pensez à faire signer les mots aux parents !', rdv: { type: 'evenement', titre: 'Sortie au musée', h: '9h00' } },
+  { t: 'Le conseil de classe aura lieu {jour} à 16 h. Préparez les bulletins.', rdv: { type: 'conseil', h: '16h00' } },
+  { t: 'Un inspecteur passera dans votre classe {jour} à 9 h.', rdv: { type: 'evenement', titre: 'Visite de l’inspecteur', h: '9h00' } },
+  { t: 'Pouvez-vous passer me voir dans mon bureau {jour} à 16 h 30 ?', rdv: { type: 'evenement', titre: 'Rendez-vous avec la directrice', h: '16h30' } },
+  { t: 'Attention, la cour sera fermée demain : récréation dans le préau.' }
+];
+const SURPRISES_RDV_PARENTS = [
+  'Bonjour Maîtresse, pourrions-nous vous rencontrer {jour} à 18 h pour parler des progrès de {p} ?',
+  'Bonjour, nous aimerions faire le point sur le travail de {p}. Seriez-vous disponible {jour} à 18 h ?'
 ];
 const REPONSES_PARENTS = ['Merci beaucoup Maîtresse !', 'D’accord, merci et bonne journée.', 'Très bien, nous en parlerons à la maison.', 'Super, merci pour votre réponse !', 'C’est noté, merci Maîtresse.'];
 const REPONSES_DIRECTRICE = ['Merci, c’est noté.', 'Parfait, merci beaucoup !', 'Très bien, bonne journée à votre classe.'];
@@ -903,7 +940,7 @@ function aller(nom, param) {
   if (avant && avant.quitter) avant.quitter();
   fermerFeuille();
   E.ecran = nom; E.param = param === undefined ? null : param;
-  if (E.role) garderSession('ecran', { nom: nom, param: E.param });
+  if (E.role && nom !== 'attente') garderSession('ecran', { nom: nom, param: E.param });
   rendre();
   window.scrollTo(0, 0);
 }
@@ -1043,8 +1080,13 @@ ACTIONS.choisirRole = el => {
 };
 
 /* ---------------------------------------------------------------- La maîtresse ouvre sa classe */
+/* Écran d'attente : la classe se charge (rien d'autre ne doit s'afficher entre-temps) */
+ECRANS.attente = {
+  neutre: true,
+  vue: msg => '<div class="depart">' + ic('ecole', 64, '#D64933') + '<h1>' + esc(msg || 'Un instant…') + '</h1></div>'
+};
 function ouvrirLaClasse() {
-  $('#app').innerHTML = '<div class="depart"><h1>J’ouvre la classe…</h1></div>';
+  aller('attente', 'J’ouvre la classe…');
   ouvrirClasseLocale(E.moi).then(() => serveur({ action: 'ouvrir', classeId: E.moi, maitresse: E.moi })).then(r => {
     demarrerLive(r.code, r.live);
     aller('ouverte');
@@ -1128,9 +1170,11 @@ ACTIONS.entrerClasse = el => {
   if (!E.moi) { toast('Choisis d’abord qui tu es.'); return; }
   if (codeTape.length !== 4) { toast('Le code a 4 chiffres.'); return; }
   el.disabled = true;
-  entrerEnClasse(codeTape, E.moi).catch(err => { el.disabled = false; toast(err.message); });
+  const code = codeTape;
+  entrerEnClasse(code, E.moi).catch(err => { aller('entrer'); codeTape = code; $('#cases').innerHTML = casesCode(); toast(err.message); });
 };
 function entrerEnClasse(code, moi) {
+  if (E.ecran !== 'attente') aller('attente', 'J’entre en classe…');
   return serveur({ action: 'rejoindre', code: code, profil: moi }).then(r => {
     E.role = 'eleve'; E.moi = moi;
     E.monEleve = idEleveDuProfil(moi);
@@ -1161,9 +1205,14 @@ ECRANS.reglages = {
       h += '<div class="ligne" style="gap:14px"><span class="av" style="background:' + esc(p.couleur) + '">' + esc(p.prenom.charAt(0)) + '</span>' +
         '<label class="etiq" style="flex:1">Prénom<input class="champ" data-change="profilPrenom" data-id="' + id + '" value="' + esc(p.prenom) + '" maxlength="20"></label>' +
         '<label class="etiq" style="flex:1">Sa classe à l’école (cette année)<select class="champ" data-change="profilNiveau" data-id="' + id + '">' +
-        NIVEAUX.map(n => '<option' + (n === niv ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label></div>';
+        NIVEAUX.map(n => '<option' + (n === niv ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label>' +
+        '<label class="etiq" style="flex:1">Tables de multiplication vues<select class="champ" data-change="profilTables" data-id="' + id + '">' +
+        [[0, 'Pas encore']].concat([2, 3, 4, 5, 6, 7, 8, 9].map(n => [n, n === 2 ? 'La table de 2' : 'Jusqu’à la table de ' + n])).concat([[10, 'Toutes']]).map(o => {
+          const actuel = p.tables !== undefined && p.tables !== null ? +p.tables : (indiceNiveau(niv) >= 3 ? 10 : 0);
+          return '<option value="' + o[0] + '"' + (o[0] === actuel ? ' selected' : '') + '>' + o[1] + '</option>';
+        }).join('') + '</select></label></div>';
     });
-    h += '<p style="color:#5E6A7D;margin:8px 0 0;font-size:14px">Chaque année en septembre, la classe passe toute seule au niveau supérieur. Les exercices de l’élève suivent ce niveau.</p></section>';
+    h += '<p style="color:#5E6A7D;margin:8px 0 0;font-size:14px">Chaque année en septembre, la classe passe toute seule au niveau supérieur. Les exercices de l’élève suivent ce niveau, et le calcul mental ne pose des multiplications que pour les tables déjà vues.</p></section>';
     if (E.role === 'maitresse' && E.classe) {
       const c = E.classe;
       h += '<section class="bloc"><h2>La classe ' + esc(de(prenomMaitresse())) + '</h2><div style="display:flex;gap:14px">' +
@@ -1189,6 +1238,7 @@ function majProfil(id, patch) {
 }
 ACTIONS.profilPrenom = el => { const v = el.value.trim(); if (v) { E.profils[el.dataset.id].prenom = v; majProfil(el.dataset.id, { prenom: v }); } };
 ACTIONS.profilNiveau = el => { E.profils[el.dataset.id].niveau = el.value; E.profils[el.dataset.id].annee = anneeScolaire(); majProfil(el.dataset.id, { niveau: el.value, annee: anneeScolaire() }); };
+ACTIONS.profilTables = el => { E.profils[el.dataset.id].tables = +el.value; majProfil(el.dataset.id, { tables: +el.value }); };
 ACTIONS.classeNom = el => mettre(['nom'], el.value);
 ACTIONS.classeEcole = el => mettre(['ecole'], el.value.trim() || 'École des Tilleuls');
 ACTIONS.elevePrenom = el => { const v = el.value.trim(); if (v) mettre(['eleves', el.dataset.id, 'prenom'], v); };
@@ -1286,6 +1336,7 @@ ECRANS.accueil = {
 function jourCourt(iso) { const j = jourDe(iso); return iso === aujourdhui() ? 'Aujourd’hui' : j.charAt(0).toUpperCase() + j.slice(1); }
 function titreReunion(r) {
   if (r.type === 'conseil') return 'conseil de classe';
+  if (r.type === 'evenement') return (r.titre || 'rendez-vous').charAt(0).toLowerCase() + (r.titre || 'rendez-vous').slice(1);
   const el = eleve(r.eleve);
   return 'réunion parents-professeur avec les parents ' + (el ? de(el.prenom) : 'de …');
 }
@@ -1326,6 +1377,17 @@ function afficherAnnonce(t, de) {
 }
 
 /* ---------------------------------------------------------------- Faire l'appel */
+function presencePeluche(id, jour) {
+  const el = eleve(id);
+  if (!el || el.profil || id.indexOf('x-') === 0) return 'p';
+  const prevu = ((E.classe.prevus || {})[jour] || {})[id];
+  if (prevu) return prevu;
+  let h = 7; const s = jour + id;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 100003;
+  const r = (h % 1000) / 1000;
+  return r < 0.07 ? 'a' : r < 0.13 ? 'r' : 'p';
+}
+const motDesParents = id => ((E.classe.prevus || {})[aujourdhui()] || {})[id];
 let appelTemp = null;
 ECRANS.appel = {
   quitter: () => { appelTemp = null; appelEnCours = false; },
@@ -1341,7 +1403,9 @@ ECRANS.appel = {
       '<div class="grille-appel">' + l.map(el => {
         const f = (el.f !== undefined ? el.f : /^(Maeva|Emma|Lila|Capucine|Rosie|Zoé|Mimi|Pirouette|Lou|Léa|Chloé|Jade|Louise|Alice|Lina|Rose|Anna|Inès)$/i.test(el.prenom)) ? 'e' : '';
         const v = appelTemp[el.id];
+        const mot = motDesParents(el.id);
         return '<div class="carte-eleve' + (appele === el.id ? ' appele' : '') + '">' + av(el, 'g') + '<span class="fred" style="font-size:22px">' + esc(el.prenom) + '</span>' +
+          (mot ? '<span class="badge" data-a="aller" data-ecran="messagerie" style="cursor:pointer;background:' + (mot === 'a' ? '#FDE7E2;color:#A3261F' : '#FFF0D6;color:#8A5608') + '">' + ic('bulle', 14) + '&nbsp;Message : ' + (mot === 'a' ? 'absent' + f : 'en retard') + '</span>' : '') +
           '<div class="choix"><button class="' + (v === 'p' ? 'p' : '') + '" data-a="marquerAppel" data-id="' + el.id + '" data-v="p">Présent' + f + '</button>' +
           '<button class="' + (v === 'a' ? 'a' : '') + '" data-a="marquerAppel" data-id="' + el.id + '" data-v="a">Absent' + f + '</button>' +
           '<button class="' + (v === 'r' ? 'r' : '') + '" data-a="marquerAppel" data-id="' + el.id + '" data-v="r">Retard</button></div></div>';
@@ -1352,7 +1416,7 @@ ECRANS.appel = {
 };
 ACTIONS.marquerAppel = el => { appelTemp[el.dataset.id] = el.dataset.v; rendre(); };
 ACTIONS.validerAppel = () => {
-  eleves().forEach(e => { if (!appelTemp[e.id]) appelTemp[e.id] = 'p'; });
+  eleves().forEach(e => { if (!appelTemp[e.id]) appelTemp[e.id] = presencePeluche(e.id, aujourdhui()); });
   mettre(['appels', aujourdhui()], Object.assign({}, appelTemp));
   const abs = eleves().filter(e => appelTemp[e.id] === 'a').map(e => e.prenom);
   toast('Appel validé' + (abs.length ? ' · absent : ' + abs.join(', ') : ' : tout le monde est là !'));
@@ -1377,9 +1441,13 @@ ACTIONS.appelVoix = () => {
         for (let t = 0; t < 40 && reponseAppel !== el.id && appelEnCours; t++) await new Promise(ok => setTimeout(ok, 250));
         if (reponseAppel === el.id) { appelTemp[el.id] = appelTemp[el.id] || 'p'; SONS.ding(); }
       } else {
-        await new Promise(ok => setTimeout(ok, 500));
-        await dire('Présent !', { ton: 1.5, vitesse: 1.15 });
-        appelTemp[el.id] = appelTemp[el.id] || 'p';
+        /* les peluches répondent… ou pas : absente (message des parents ou hasard), en retard, ou présente */
+        const etat = presencePeluche(el.id, aujourdhui());
+        await new Promise(ok => setTimeout(ok, etat === 'p' ? 500 : 2200));
+        if (etat === 'p') { await dire(/^(Lila|Capucine|Rosie|Zoé|Mimi|Pirouette)$/.test(el.prenom) || el.f ? 'Présente !' : 'Présent !', { ton: 1.5, vitesse: 1.15 }); }
+        else if (etat === 'r') { toast('Personne ne répond… ' + el.prenom + ' arrive en courant !'); await dire('Pardon maîtresse, je suis en retard !', { ton: 1.4, vitesse: 1.1 }); }
+        else toast('Personne ne répond : ' + el.prenom + ' n’est pas là.');
+        appelTemp[el.id] = appelTemp[el.id] || etat;
       }
       rendre();
     }
@@ -1509,22 +1577,30 @@ ACTIONS.diplomeDe = () => aller('imprimer', { onglet: 'diplome', eleve: eleveBul
 
 /* ---------------------------------------------------------------- Emploi du temps, réunions et conseils */
 const COURS_COULEURS = ['fr', 'ma', 'de', 'ar', 'sp', 're'];
+let decalageSemaine = 0;
 ECRANS.planning = {
   vue: () => {
     const d = new Date();
     if (d.getDay() === 6 || d.getDay() === 0) d.setDate(d.getDate() + 2);   /* le week-end : on montre la semaine qui vient */
+    d.setDate(d.getDate() + 7 * decalageSemaine);
     const lundi = lundiDe(d);
     const isoLundi = isoDe(lundi);
     const jours = JOURS_ECOLE.filter(j => j !== 'mercredi' || ((E.classe.emploi || {}).mercredi || []).length);
     const reus = Object.values(E.classe.reunions || {});
-    let h = '<div class="ecran">' + barre('Semaine du ' + lundi.getDate() + ' ' + MOIS[lundi.getMonth()], '<button class="btn second" data-a="ajouterCours">' + ic('plus', 20) + 'Ajouter un cours</button>') +
+    let h = '<div class="ecran">' + barre('Semaine du ' + lundi.getDate() + ' ' + MOIS[lundi.getMonth()],
+      '<div style="display:flex;gap:8px"><button class="rond" aria-label="Semaine d’avant" data-a="semaine" data-d="-1">' + ic('retour', 22) + '</button>' +
+      (decalageSemaine ? '<button class="btn second petit" data-a="semaine" data-d="0">Cette semaine</button>' : '') +
+      '<button class="rond" aria-label="Semaine d’après" data-a="semaine" data-d="1" style="transform:scaleX(-1)">' + ic('retour', 22) + '</button></div>' +
+      '<button class="btn second" data-a="nouvelleReunion" data-type="evenement">' + ic('agenda', 20) + 'Rendez-vous</button>' +
+      '<button class="btn second" data-a="ajouterCours">' + ic('plus', 20) + 'Ajouter un cours</button>') +
       '<div class="contenu" style="padding:0"><section class="semaine" style="grid-template-columns:repeat(' + jours.length + ',minmax(0,1fr))">';
     jours.forEach(j => {
       const iso = plusJours(isoLundi, JOURS_ECOLE.indexOf(j));
       const l = ((E.classe.emploi || {})[j] || []).map((c, i) => Object.assign({ i: i }, c)).sort((a, b) => minutesDe(a.h) - minutesDe(b.h));
-      h += '<div class="jour"><h3' + (iso === aujourdhui() ? ' style="color:#D64933"' : '') + '>' + j.charAt(0).toUpperCase() + j.slice(1) + '</h3>' +
+      h += '<div class="jour"><h3' + (iso === aujourdhui() ? ' style="color:#D64933"' : '') + '>' + j.charAt(0).toUpperCase() + j.slice(1) + ' ' + dateDe(iso).getDate() + '</h3>' +
         l.map(c => '<button class="c m-' + esc(c.t) + '" data-a="modifierCours" data-j="' + j + '" data-i="' + c.i + '">' + esc(c.m) + (c.t === 're' ? '' : '<small>' + esc(c.h) + '</small>') + '</button>').join('') +
-        reus.filter(r => r.date === iso).map(r => '<button class="c m-ar" data-a="ouvrirReunion" data-id="' + r.id + '">' + (r.type === 'conseil' ? 'Conseil de classe' : 'Réunion parents') + ' · ' + esc(r.h) + '</button>').join('') + '</div>';
+        reus.filter(r => r.date === iso).sort((a, b) => minutesDe(a.h) - minutesDe(b.h)).map(r => '<button class="c ' + (r.type === 'evenement' ? 'm-sp' : 'm-ar') + '" style="border:2px solid ' + (r.type === 'evenement' ? '#E7C873' : '#CDB6EE') + '" data-a="ouvrirReunion" data-id="' + r.id + '">' +
+          esc(r.type === 'conseil' ? 'Conseil de classe' : r.type === 'evenement' ? (r.titre || 'Rendez-vous') : 'Réunion parents' + (eleve(r.eleve) ? ' · ' + eleve(r.eleve).prenom : '')) + '<small>' + esc(r.h) + '</small></button>').join('') + '</div>';
     });
     h += '</section><aside style="width:360px;flex:none;display:flex;flex-direction:column;gap:14px">';
     const r = Object.values(E.classe.reunions || {}).filter(x => x.type === 'parents' && !x.fait && x.date >= aujourdhui()).sort((a, b) => (a.date + a.h).localeCompare(b.date + b.h))[0];
@@ -1582,15 +1658,17 @@ ACTIONS.nouvelleReunion = el => {
   const type = el.dataset.type;
   let quand = plusJours(aujourdhui(), 3);
   while (['samedi', 'dimanche', 'mercredi'].indexOf(jourDe(quand)) >= 0) quand = plusJours(quand, 1);
-  feuille('<h2>' + (type === 'conseil' ? 'Conseil de classe' : 'Réunion parents-professeur') + '</h2><div style="display:flex;flex-direction:column;gap:10px">' +
+  feuille('<h2>' + (type === 'conseil' ? 'Conseil de classe' : type === 'evenement' ? 'Nouveau rendez-vous' : 'Réunion parents-professeur') + '</h2><div style="display:flex;flex-direction:column;gap:10px">' +
+    (type === 'evenement' ? '<label class="etiq">C’est quoi ?<input class="champ" id="reuT" maxlength="40" placeholder="Rendez-vous avec la directrice, sortie…"></label>' : '') +
     (type === 'parents' ? '<label class="etiq">Avec les parents de<select class="champ" id="reuEl">' + eleves().map(e => '<option value="' + e.id + '">' + esc(e.prenom) + '</option>').join('') + '</select></label>' : '') +
-    '<div style="display:flex;gap:10px"><label class="etiq" style="flex:1">Date<input class="champ" type="date" id="reuD" value="' + quand + '"></label><label class="etiq" style="flex:1">Heure<input class="champ" id="reuH" value="' + (type === 'conseil' ? '16h00' : '18h00') + '"></label></div>' +
+    '<div style="display:flex;gap:10px"><label class="etiq" style="flex:1">Date<input class="champ" type="date" id="reuD" value="' + quand + '"></label><label class="etiq" style="flex:1">Heure<input class="champ" id="reuH" value="' + (type === 'conseil' ? '16h00' : type === 'evenement' ? '9h00' : '18h00') + '"></label></div>' +
     (type === 'parents' ? '<label class="etiq">Ce qu’il faut dire (une idée par ligne)<textarea class="champ" id="reuP" placeholder="Très bons résultats en dictée&#10;Doit apprendre ses tables"></textarea></label>' : '') +
     '</div><div class="actions"><button class="btn second" data-a="fermer">Annuler</button><button class="btn violet" data-a="garderReunion">Enregistrer</button></div>');
   ACTIONS.garderReunion = () => {
     const id = 'r' + uid(), d = $('#reuD').value || quand;
     const r = { id: id, type: type, date: d, h: $('#reuH').value.trim() || '18h00', fait: false };
     if (type === 'parents') { r.eleve = $('#reuEl').value; r.points = $('#reuP').value.split('\n').map(x => x.trim()).filter(Boolean); r.notes = ''; }
+    if (type === 'evenement') { r.titre = $('#reuT').value.trim() || 'Rendez-vous'; if (!$('#reuH').value.trim()) r.h = '9h00'; }
     fermerFeuille();
     mettre(['reunions', id], r);
   };
@@ -1605,8 +1683,16 @@ function resumeEleve(id) {
     '<div>' + visage(couleurComportement(id), 34) + '<span>aujourd’hui</span></div></div>' +
     (ev.length ? '<div style="margin-top:10px">' + ev.map(v => '<div class="ligne"><span style="flex:1">' + esc(v.titre) + '</span>' + celluleNote(v, v.notes[id]) + '</div>').join('') + '</div>' : '<div class="vide">Pas encore de note ce trimestre.</div>');
 }
+ACTIONS.semaine = el => { decalageSemaine = el.dataset.d === '0' ? 0 : decalageSemaine + (+el.dataset.d); rendre(); };
 ACTIONS.ouvrirReunion = el => {
   const r = E.classe.reunions[el.dataset.id]; if (!r) return;
+  if (r.type === 'evenement') {
+    feuille('<h2>' + esc(r.titre || 'Rendez-vous') + '</h2><p style="margin:0;font-weight:800;color:#5E6A7D">' + esc(dateLongue(r.date)) + ' · ' + esc(r.h) + '</p>' +
+      (r.message ? '<div class="bloc" style="margin-top:12px;font-size:15px"><span style="font-size:12px;font-weight:800;color:#5E6A7D">LE MESSAGE</span><br>' + esc(r.message) + '</div>' : '') +
+      '<div class="actions"><button class="btn danger" data-a="supprimerReunion">' + ic('poubelle', 20) + 'Annuler</button><button class="btn second" data-a="fermer">Fermer</button></div>');
+    ACTIONS.supprimerReunion = () => { fermerFeuille(); enlever(['reunions', r.id]); };
+    return;
+  }
   if (r.type === 'conseil') { aller('planning'); toast('Conseil de classe : choisis l’avis de chaque élève à droite.'); return; }
   const x = eleve(r.eleve);
   feuille('<h2>Dossier ' + esc(de(x ? x.prenom : '…')) + '</h2>' + (x ? resumeEleve(x.id) : '') +
@@ -1857,6 +1943,8 @@ function conversations() {
   const par = {};
   Object.values(E.classe.messages || {}).forEach(m => { if (!par[m.c] || par[m.c].d < m.d) par[m.c] = m; });
   eleves().filter(e => e.profil || e.id.indexOf('x-') === 0).forEach(e => { if (!par[e.id]) par[e.id] = { c: e.id, d: 0, t: '' }; });
+  /* une nouvelle conversation (pas encore de message) reste ouverte en haut de la liste */
+  if (convOuverte && !par[convOuverte] && (convOuverte === 'directrice' || eleve(convOuverte.replace(/^parents-/, '')))) par[convOuverte] = { c: convOuverte, d: Date.now(), t: '' };
   return Object.values(par).sort((a, b) => b.d - a.d);
 }
 let convOuverte = null;
@@ -1869,7 +1957,7 @@ ECRANS.messagerie = {
   vue: () => {
     const convs = conversations();
     if (!convOuverte || !convs.find(c => c.c === convOuverte)) convOuverte = convs[0] ? convs[0].c : null;
-    return '<div class="ecran">' + barre('Messagerie') + '<div class="contenu" style="padding:0">' +
+    return '<div class="ecran messagerie">' + barre('Messagerie') + '<div class="contenu" style="padding:0">' +
       '<section class="bloc" style="width:300px;flex:none;display:flex;flex-direction:column;gap:4px;overflow:auto" id="listeConv">' + listeConv(convs) + '</section>' +
       '<section class="bloc" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:10px" id="zoneConv">' + zoneConv() + '</section>' +
       '<section class="bloc" style="width:330px;flex:none;display:flex;flex-direction:column;gap:10px;overflow:auto" id="zoneCarnet">' + zoneCarnet() + '</section></div></div>';
@@ -1878,6 +1966,7 @@ ECRANS.messagerie = {
   maj: () => {
     const z = $('#zoneConv'); if (!z) { rendre(); return; }
     const champ = $('#champMsg'), texte = champ ? champ.value : '', focus = document.activeElement === champ;
+    if (convOuverte) marquerLu(convOuverte);   /* la conversation ouverte est lue : pas de pastille */
     poserHtml($('#listeConv'), listeConv(conversations()));
     const fil = filConv();
     if ($('#fil')._html !== fil) { $('#fil').outerHTML = fil; $('#fil')._html = fil; }
@@ -1914,7 +2003,8 @@ function bulle(m, moi) {
 }
 function filConv() {
   const l = convOuverte ? messagesDe(convOuverte) : [];
-  return '<div id="fil" style="flex:1;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:4px">' + (l.length ? l.map(m => bulle(m, 'm')).join('') : '<div class="vide">Pas encore de message.</div>') + '</div>';
+  return '<div id="fil" style="flex:1;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:4px">' + (l.length ? l.map(m => bulle(m, 'm')).join('') : '<div class="vide">Pas encore de message.</div>') +
+    (convOuverte && ecritEnCours[convOuverte] ? '<div class="bul" style="align-self:flex-start;background:#F1ECE2;color:#5E6A7D;font-style:italic">' + esc(infoConv(convOuverte).nom) + ' écrit…</div>' : '') + '</div>';
 }
 function zoneConv() {
   if (!convOuverte) return '<div class="vide">Pas encore de conversation : écris un nouveau message !</div>';
@@ -1955,16 +2045,44 @@ ACTIONS.nouveauMessage = () => {
   ACTIONS.choisirDest = el => { convOuverte = el.dataset.c; fermerFeuille(); rendre(); setTimeout(() => { const x = $('#champMsg'); if (x) x.focus(); }, 50); };
 };
 /* Les parents imaginaires et la directrice répondent une fois, quelques secondes plus tard */
+/* Les parents imaginaires et la directrice répondent vraiment à ce que la maîtresse écrit (Gemini, par le serveur).
+   On attend qu'elle ait fini d'écrire (4 s sans nouveau message) ; sans réseau ni clé, une réponse toute faite. */
+const ecritEnCours = {}, minuteursReponse = {};
 function repondreImaginaire(conv) {
-  const l = messagesDe(conv);
-  const avant = l[l.length - 2];   /* on répond seulement si la maîtresse répondait à un message (pas à chaque message d'affilée) */
-  if (l.length > 1 && avant && avant.de === 'm') return;
-  setTimeout(() => {
+  clearTimeout(minuteursReponse[conv]);
+  minuteursReponse[conv] = setTimeout(() => {
     if (!E.classe || E.role !== 'maitresse') return;
-    const t = piocher(conv === 'directrice' ? REPONSES_DIRECTRICE : REPONSES_PARENTS);
-    mettre(['messages', 'm' + uid()], { c: conv, de: 'x', t: t, d: Date.now(), rep: 1 });
-    SONS.ding();
-  }, 4000 + hasard(5000));
+    const l = messagesDe(conv).filter(m => !m.bp).slice(-12);
+    const enfant = conv.indexOf('parents-') === 0 ? eleve(conv.slice(8)) : null;
+    const prevu = enfant ? ((E.classe.prevus || {})[aujourdhui()] || {})[enfant.id] : null;
+    ecritEnCours[conv] = true; rafraichir();
+    const repli = () => piocher(conv === 'directrice' ? REPONSES_DIRECTRICE : REPONSES_PARENTS);
+    const attente = new Promise(ok => setTimeout(ok, 1500 + hasard(2000)));   /* le temps « d'écrire » */
+    const demande = serveur({
+      action: 'repondreImaginaire', qui: conv === 'directrice' ? 'directrice' : 'parents', enfant: enfant ? enfant.prenom : '',
+      fille: enfant ? !!(enfant.f || /^(Lila|Capucine|Rosie|Zoé|Mimi|Pirouette)$/.test(enfant.prenom)) : false,
+      maitresse: prenomMaitresse(), ecole: E.classe.ecole, jour: aujourdhui(), jourSemaine: jourDe(aujourdhui()),
+      etatEnfant: prevu === 'a' ? 'absent aujourd’hui (tu as prévenu la maîtresse)' : prevu === 'r' ? 'en retard ce matin (tu as prévenu la maîtresse)' : '',
+      historique: l.map(m => ({ de: m.de === 'm' ? 'maitresse' : 'moi', t: m.t }))
+    }).catch(() => ({ reponse: null }));
+    Promise.all([demande, attente]).then(([r]) => {
+      ecritEnCours[conv] = false;
+      if (!E.classe) return;
+      const ops = [{ p: ['messages', 'm' + uid()], v: { c: conv, de: 'x', t: (r && r.reponse) || repli(), d: Date.now(), rep: 1 } }];
+      if (r && r.rdv && r.rdv.date >= aujourdhui()) {
+        const id = 'r' + uid();
+        const deja = Object.values(E.classe.reunions || {}).some(x => x.date === r.rdv.date && x.h === r.rdv.heure && (conv === 'directrice' ? x.type === 'evenement' : x.eleve === (enfant && enfant.id)));
+        if (!deja) {
+          ops.push({ p: ['reunions', id], v: conv === 'directrice'
+            ? { id: id, type: 'evenement', titre: 'Rendez-vous avec la directrice', date: r.rdv.date, h: r.rdv.heure, fait: false, notes: '', points: [], message: r.reponse }
+            : { id: id, type: 'parents', eleve: enfant.id, date: r.rdv.date, h: r.rdv.heure, fait: false, notes: '', points: [], message: r.reponse } });
+          setTimeout(() => toast('Ajouté à l’emploi du temps : ' + (conv === 'directrice' ? 'rendez-vous avec la directrice' : 'réunion avec les parents ' + de(enfant.prenom)) + ', ' + dateLongue(r.rdv.date) + ' à ' + r.rdv.heure + '.', 5000), 600);
+        }
+      }
+      modifier(ops);
+      SONS.ding();
+    });
+  }, 4000);
 }
 ACTIONS.nouveauMot = () => {
   feuille('<h2>Mot aux parents</h2><div style="display:flex;flex-direction:column;gap:10px"><label class="etiq">Titre<input class="champ" id="motT" maxlength="40" autofocus placeholder="Sortie à la bibliothèque"></label>' +
@@ -1995,6 +2113,22 @@ function prevoirSurprises() {
     garderSession(cle, plan);
   }
   plan.forEach((t, i) => setTimeout(() => envoyerSurprise(cle, i), Math.max(2000, t - Date.now())));
+  /* une fois sur deux, en début de séance, des parents préviennent d'une absence ou d'un retard (avant l'appel) */
+  const cleAbs = 'absence.' + E.classeId + '.' + aujourdhui();
+  if (!lireSession(cleAbs, null)) {
+    garderSession(cleAbs, { fait: Math.random() < 0.5 ? 'non' : 'prevu' });
+    if (lireSession(cleAbs).fait === 'prevu') setTimeout(() => envoyerAbsence(), (15 + hasard(30)) * 1000);
+  }
+}
+function envoyerAbsence() {
+  if (E.role !== 'maitresse' || !E.classe) return;
+  const auj = aujourdhui(), deja = (E.classe.prevus || {})[auj] || {};
+  const peluches = eleves().filter(e => !e.profil && e.id.indexOf('x-') !== 0 && !deja[e.id]);
+  if (!peluches.length) return;
+  const e = piocher(peluches), m = piocher(SURPRISES_ABSENCE), conv = 'parents-' + e.id;
+  modifier([{ p: ['prevus', auj, e.id], v: m.e }, { p: ['messages', 'm' + uid()], v: { c: conv, de: 'x', t: m.t.replace(/\{p\}/g, e.prenom), d: Date.now(), s: 1 } }]);
+  SONS.ding();
+  toast('Nouveau message : ' + infoConv(conv).nom + ' !', 4500);
 }
 function envoyerSurprise(cle, i) {
   if (E.role !== 'maitresse' || !E.classe || 'surprises.' + E.classeId !== cle) return;
@@ -2002,10 +2136,28 @@ function envoyerSurprise(cle, i) {
   if (!plan[i]) return;
   plan[i] = 0; garderSession(cle, plan);
   const peluches = eleves().filter(e => !e.profil && e.id.indexOf('x-') !== 0);
-  let conv, t;
-  if (!peluches.length || Math.random() < 0.35) { conv = 'directrice'; t = piocher(SURPRISES_DIRECTRICE); }
-  else { const e = piocher(peluches); conv = 'parents-' + e.id; t = piocher(SURPRISES_PARENTS).replace(/\{p\}/g, e.prenom); }
-  mettre(['messages', 'm' + uid()], { c: conv, de: 'x', t: t, d: Date.now(), s: 1 });
+  let conv, t, rdv = null;
+  /* le rendez-vous proposé est un vrai jour d'école dans la semaine ou la suivante */
+  let jour = plusJours(aujourdhui(), 1 + hasard(8));
+  while (['samedi', 'dimanche', 'mercredi'].indexOf(jourDe(jour)) >= 0) jour = plusJours(jour, 1);
+  const r = Math.random();
+  if (!peluches.length || r < 0.4) {
+    const m = piocher(SURPRISES_DIRECTRICE);
+    conv = 'directrice'; t = m.t.replace('{jour}', dateLongue(jour));
+    if (m.rdv) rdv = Object.assign({ date: jour }, m.rdv);
+  } else {
+    const e = piocher(peluches);
+    conv = 'parents-' + e.id;
+    if (r < 0.6) { t = piocher(SURPRISES_RDV_PARENTS).replace('{jour}', dateLongue(jour)).replace(/\{p\}/g, e.prenom); rdv = { type: 'parents', eleve: e.id, date: jour, h: '18h00' }; }
+    else t = piocher(SURPRISES_PARENTS).replace(/\{p\}/g, e.prenom);
+  }
+  const ops = [{ p: ['messages', 'm' + uid()], v: { c: conv, de: 'x', t: t, d: Date.now(), s: 1 } }];
+  if (rdv) {
+    const id = 'r' + uid();
+    ops.push({ p: ['reunions', id], v: Object.assign({ id: id, fait: false, notes: '', points: [], message: t }, rdv) });
+  }
+  modifier(ops);
+  if (rdv) setTimeout(() => toast('Ajouté à l’emploi du temps : ' + (rdv.titre || (rdv.type === 'conseil' ? 'conseil de classe' : 'rendez-vous avec les parents')) + ', ' + dateLongue(rdv.date) + '.', 5000), 4800);
   SONS.ding();
   toast('Nouveau message : ' + infoConv(conv).nom + ' !', 4500);
 }
@@ -2041,6 +2193,7 @@ ECRANS.tableau = {
     planche = Planche($('#planche'), {
       style: 'noir',
       quandTrait: t => { ajouterAuFlux('T', t); garderTableauLocal(); },
+      quandMorceau: t => { ajouterAuFlux('T', t); garderTableauLocal(); },
       quandClavier: p => ecrireAuClavier(p)
     });
     Object.assign(planche.outil, outilsT);
@@ -2119,8 +2272,8 @@ let exoSeule = null;   /* quand on joue seule */
 function poserExo(x) { if (E.live) etatLive({ exo: x, correction: null }); else exoSeule = x; }
 function pourQui() {
   const id = idEleveLive();
-  if (id && eleve(id)) return { id: id, prenom: eleve(id).prenom, niveau: niveauEleve(id) };
-  return { id: null, prenom: '', niveau: niveauClasse() };
+  if (id && eleve(id)) return { id: id, prenom: eleve(id).prenom, niveau: niveauEleve(id), tables: tablesEleve(id) };
+  return { id: null, prenom: '', niveau: niveauClasse(), tables: undefined };
 }
 ECRANS.exercice = {
   vue: () => {
@@ -2170,7 +2323,7 @@ ACTIONS.lancerExo = () => {
   if (exoChoix === 'fiches') return choisirFicheEmma();
   const q = pourQui(), t = TYPES_EXO[exoChoix];
   let questions = [];
-  if (exoChoix === 'calcul') questions = questionsCalcul(q.niveau, t.n);
+  if (exoChoix === 'calcul') questions = questionsCalcul(q.niveau, t.n, q.tables);
   else if (exoChoix === 'dictee') questions = questionsDictee(q.niveau, t.n);
   else if (exoChoix === 'qcm') questions = questionsQcm(q.niveau, t.n);
   exoResultats = {};
@@ -2540,7 +2693,7 @@ function demonterPlanches() {
 function monterPlanches() {
   const za = $('#ardoiseEleve');
   if (za) {
-    plancheEleve = Planche(za, { style: 'blanc', quandTrait: t => ajouterAuFlux('A', t) });
+    plancheEleve = Planche(za, { style: 'blanc', quandTrait: t => ajouterAuFlux('A', t), quandMorceau: t => ajouterAuFlux('A', t) });
     plancheEleve.outil.w = 1;
     plancheEleve.remplacer(FLUX.A.s);
     finEcoutes.push(ecouterFlux('A', k => { if (k === 'tout' && plancheEleve) plancheEleve.remplacer(FLUX.A.s); }));
@@ -2561,7 +2714,7 @@ function zoneEleve() {
       (sablierActif() && resteSablier() > 0 ? '<span class="fred" data-sablier-temps style="font-size:24px;font-weight:700;color:#B7791F">' + texteSablier() + '</span>' : '') + '</div>';
     if (!q) return h + '<div class="question" style="font-size:34px;color:#5E6A7D">Attends la question de la maîtresse…</div>' + ardoiseHtml();
     if (x.type === 'dictee') h += '<div class="question" style="font-size:28px;gap:14px">' + ic('hautparleur', 40, '#2E6FD8') + 'Écoute bien et écris la phrase<button class="btn bleu petit" data-a="reecouter">Réécouter</button></div>';
-    else h += '<div class="question">' + esc(q.q) + '</div>';
+    else h += '<div class="question" style="font-size:' + tailleQuestion(q.q) + 'px">' + esc(q.q) + '</div>';
     if (x.type === 'qcm' || x.type === 'fiches') {
       const r = E.live.etat.reponse;
       return h + '<div style="display:flex;flex-direction:column;gap:12px;flex:1" id="zoneQcm">' + q.choix.map(c => '<button class="choix-qcm grand' + (r && r.id === x.id && r.i === x.i && r.choix === c ? ' on' : '') + '" data-a="repondreQcm" data-c="' + esc(c) + '">' + esc(c) + '</button>').join('') + '</div>' + bandeauCorrection();
@@ -2576,6 +2729,11 @@ function zoneEleve() {
   return '<div style="display:flex;align-items:center;gap:12px"><h1 style="font-size:26px">Mon ardoise</h1><div class="espace"></div><span style="color:#5E6A7D;font-weight:700">En attendant la maîtresse, tu peux dessiner !</span></div>' +
     ardoiseHtml() + '<div style="display:flex;gap:12px"><button class="btn second" data-a="effacerArdoise">Effacer l’ardoise</button><div class="puces">' +
     FEUTRES.map((c, i) => '<button aria-label="Couleur" data-a="feutre" data-i="' + i + '" style="width:44px;min-height:44px;padding:0;background:' + c + ';border-color:' + (plancheEleve && plancheEleve.outil.c === i ? '#23324A' : '#fff') + '"></button>').join('') + '</div></div>';
+}
+/* Plus la question est longue, plus le texte est petit : les réponses doivent rester visibles sans faire défiler */
+function tailleQuestion(t) {
+  const n = String(t || '').length;
+  return n <= 14 ? 60 : n <= 32 ? 44 : n <= 70 ? 32 : n <= 120 ? 26 : 22;
 }
 function majZoneEleve() {
   const b = $('#bandeau'); if (b) b.innerHTML = bandeauCorrection();
@@ -2710,6 +2868,31 @@ ACTIONS.repondrePresent = el => {
   SONS.ding();
   const p = el.closest('.plein'); if (p) p.remove();
 };
+
+/* ---------------------------------------------------------------- Clavier de la tablette
+   Quand le clavier s'ouvre, certains navigateurs (Firefox sur Android) ne réduisent pas la page :
+   on suit la partie vraiment visible de l'écran et on y place la conversation et les fenêtres. */
+(function () {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let max = 0, largeur = 0;
+  const maj = () => {
+    if (Math.abs(vv.width - largeur) > 50) { largeur = vv.width; max = 0; }   /* la tablette a tourné */
+    max = Math.max(max, vv.height);
+    const f = document.activeElement;
+    const ouvert = vv.height < max * 0.78 && !!f && /INPUT|TEXTAREA/.test(f.tagName) && !/checkbox|date/.test(f.type || '');
+    document.documentElement.style.setProperty('--hv', Math.round(vv.height) + 'px');
+    document.documentElement.style.setProperty('--vt', Math.round(vv.offsetTop) + 'px');
+    if (ouvert !== document.body.classList.contains('clavier-ouvert')) {
+      document.body.classList.toggle('clavier-ouvert', ouvert);
+      if (ouvert) setTimeout(() => { defiler(); if (f && f.scrollIntoView) f.scrollIntoView({ block: 'nearest' }); }, 60);
+    }
+  };
+  vv.addEventListener('resize', maj);
+  vv.addEventListener('scroll', maj);
+  document.addEventListener('focusin', () => setTimeout(maj, 350));
+  document.addEventListener('focusout', () => setTimeout(maj, 350));
+})();
 
 /* ---------------------------------------------------------------- Lancement */
 document.addEventListener('visibilitychange', () => {

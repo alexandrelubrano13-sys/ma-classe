@@ -1,7 +1,7 @@
 /* Ma classe — garde l'appli sur la tablette pour qu'elle s'ouvre instantanément, même sans réseau.
    La nouvelle version (si elle existe) est téléchargée en arrière-plan et utilisée à l'ouverture suivante.
    Changer VERSION à chaque mise à jour du site. */
-var VERSION = 'ma-classe-1.1.0';
+var VERSION = 'ma-classe-1.1.1';
 var FICHIERS = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icones/icone-192.png', 'icones/icone-512.png', 'icones/apple-touch-icon.png',
   'polices/fredoka-latin-500-normal.woff2', 'polices/fredoka-latin-600-normal.woff2', 'polices/fredoka-latin-700-normal.woff2',

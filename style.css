@@ -219,9 +219,9 @@ body:not(.eleve) .page-reglages{padding-bottom:30px}
 .profil .ico{width:46px;height:46px}
 
 /* exercices */
-.question{display:flex;align-items:center;justify-content:center;min-height:110px;padding:10px 20px;border-radius:20px;background:#fff;border:2px solid var(--bleu-bord);font-family:Fredoka,sans-serif;font-size:60px;font-weight:700;letter-spacing:1px;text-align:center}
+.question{display:flex;align-items:center;justify-content:center;min-height:clamp(80px,14vh,110px);padding:10px 20px;line-height:1.2;border-radius:20px;background:#fff;border:2px solid var(--bleu-bord);font-family:Fredoka,sans-serif;font-size:60px;font-weight:700;letter-spacing:1px;text-align:center}
 .choix-qcm{display:flex;align-items:center;padding:14px 18px;border-radius:16px;border:3px solid var(--bord);background:#fff;font-size:20px;font-weight:800;text-align:left;color:var(--texte)}
-.choix-qcm.grand{min-height:80px;font-family:Fredoka,sans-serif;font-size:30px;font-weight:600;justify-content:center;text-align:center}
+.choix-qcm.grand{min-height:clamp(52px,9vh,80px);padding:8px 18px;font-family:Fredoka,sans-serif;font-size:clamp(19px,3.4vh,30px);font-weight:600;justify-content:center;text-align:center}
 .choix-qcm.on{border-color:var(--bleu);background:var(--bleu-c);color:var(--bleu-f)}
 .bandeau-c{display:flex;align-items:center;justify-content:center;gap:12px;padding:12px;border-radius:16px;font-family:Fredoka,sans-serif;font-size:26px;font-weight:600;animation:fondu .2s}
 .badge{display:inline-flex;align-items:center}
@@ -305,3 +305,13 @@ body:not(.eleve) .page-reglages{padding-bottom:30px}
 .a4-coupe{border-top:2px dashed #9AA3B2;margin:22px 0;text-align:center;font-size:11px;color:#9AA3B2;line-height:0}
 .liste td{height:30px}
 @media print{.a4{min-height:auto}.diplome{min-height:260mm;margin:0}.feuille-a4{box-shadow:none}}
+
+/* ----- clavier ouvert : tout tient dans la partie visible de l'écran ----- */
+body.clavier-ouvert .voile{top:var(--vt,0px);bottom:auto;height:var(--hv,100%)}
+body.clavier-ouvert .voile .feuille{max-height:100%}
+body.clavier-ouvert .ecran.messagerie{position:fixed;left:0;right:0;top:var(--vt,0px);height:var(--hv,100vh);min-height:0;padding:8px 12px;z-index:20;background:var(--fond);gap:0}
+body.clavier-ouvert .ecran.messagerie .barre,body.clavier-ouvert #listeConv,body.clavier-ouvert #zoneCarnet{display:none!important}
+body.clavier-ouvert .ecran.messagerie .contenu{min-height:0;height:100%}
+body.clavier-ouvert #zoneConv{min-height:0;padding:10px}
+body.clavier-ouvert #enteteConv{padding-bottom:6px}
+body.clavier-ouvert .sablier-mini{display:none}
